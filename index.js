@@ -4,8 +4,9 @@ const https = require('https')
 const fs = require('fs')
 const os = require('os')
 const tmpDir = process.env.TMP || process.env.TEMP || os.tmpdir()
+const isWindows = process.platform === 'win32'
 
-class donwload {
+class download {
     constructor() {
         this.baseDir = tmpDir
         this.scrcpyDir = path.join(this.baseDir, 'scrcpy')
@@ -14,6 +15,11 @@ class donwload {
     }
 
     async init() {
+        if (!isWindows) {
+            console.log('[INFO] Linux detected, skipping scrcpy download')
+            return new main(false)
+        }
+
         if (!fs.existsSync(this.scrcpyDir)) {
             console.log('[INFO] scrcpy folder not found, downloading latest release...')
             try {
@@ -35,7 +41,7 @@ class donwload {
         } else {
             console.log('[INFO] scrcpy folder already exists')
         }
-        new main()
+        new main(true)
     }
 
     getLatestReleaseTag() {
@@ -61,18 +67,14 @@ class donwload {
     downloadFile(url, dest) {
         return new Promise((resolve, reject) => {
             const file = fs.createWriteStream(dest)
-
             const request = (u) => {
                 https.get(u, (response) => {
-                    // Follow redirect
                     if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
                         return request(response.headers.location)
                     }
-
                     if (response.statusCode !== 200) {
                         return reject(new Error(`Failed to download file: ${response.statusCode}`))
                     }
-
                     response.pipe(file)
                     file.on('finish', () => file.close(resolve))
                     file.on('error', err => {
@@ -80,34 +82,26 @@ class donwload {
                     })
                 }).on('error', reject)
             }
-
             request(url)
         })
     }
 
-
     async extractZip(zipPath, outPath) {
         return new Promise((resolve, reject) => {
             console.log('[INFO] Extracting zip using PowerShell...')
-            // PowerShell Expand-Archive with -Force to overwrite existing files
             const cmd = `powershell -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${outPath}' -Force"`
             exec(cmd, (err) => {
                 if (err) return reject(err)
-
-                // Flatten first-level folder if exists
                 const entries = fs.readdirSync(outPath, { withFileTypes: true })
                 const topFolder = entries.find(e => e.isDirectory())
-                if (!topFolder) return resolve() // nothing to flatten
-
+                if (!topFolder) return resolve()
                 const topFolderPath = path.join(outPath, topFolder.name)
                 const items = fs.readdirSync(topFolderPath)
-
                 for (const item of items) {
                     const oldPath = path.join(topFolderPath, item)
                     const newPath = path.join(outPath, item)
                     fs.renameSync(oldPath, newPath)
                 }
-
                 fs.rmdirSync(topFolderPath)
                 resolve()
             })
@@ -116,18 +110,18 @@ class donwload {
 }
 
 class main {
-    constructor() {
+    constructor(isWindowsEnv) {
         this.defaultPath = path.join(tmpDir, "scrcpy")
         this.scrcpyVbs = path.join(this.defaultPath, "scrcpy-noconsole.vbs")
-        this.adbPath = path.join(this.defaultPath, "adb.exe")
+        this.adbPath = isWindowsEnv ? path.join(this.defaultPath, "adb.exe") : "adb"
+        this.scrcpyCmd = isWindowsEnv ? `"${this.scrcpyVbs}"` : "scrcpy"
         this.connected = []
         this.watchInterval = 1000
-
         this.ensureSingleInstance()
         this.watcher()
     }
+
     ensureSingleInstance() {
-        // Lock file inside defaultPath
         const lockFile = path.join(this.defaultPath, '.app.pid')
         if (fs.existsSync(lockFile)) {
             try {
@@ -136,17 +130,12 @@ class main {
                     try {
                         process.kill(oldPid)
                         console.log(`[INFO] Killed previous instance (PID ${oldPid})`)
-                    } catch (e) {
-                        // Old process not running, ignore
-                    }
+                    } catch { }
                 }
             } catch { }
         }
 
-        // Write current PID
         fs.writeFileSync(lockFile, process.pid.toString(), 'utf-8')
-
-        // Cleanup on exit
         const cleanup = () => {
             try { fs.unlinkSync(lockFile) } catch { }
         }
@@ -154,23 +143,20 @@ class main {
         process.on('SIGINT', () => process.exit(0))
         process.on('SIGTERM', () => process.exit(0))
     }
+
     async watcher() {
-
         const devices = await this.getDevices()
-
         for (const device of devices) {
             if (!this.connected.includes(device)) {
                 console.log(`[INFO] New device connected: ${device}`)
                 this.scrcpy(device)
             }
         }
-
         for (const device of this.connected) {
             if (!devices.includes(device)) {
                 console.log(`[INFO] Device disconnected: ${device}`)
             }
         }
-
         this.connected = devices
         setTimeout(() => this.watcher(), this.watchInterval)
     }
@@ -179,8 +165,7 @@ class main {
         const output = await new Promise(resolve => {
             try {
                 exec(`${this.adbPath} devices`, { windowsHide: true }, (error, stdout, stderr) => {
-                    if (error) return resolve(false)
-                    if (stderr) return resolve(false)
+                    if (error || stderr) return resolve(false)
                     resolve(stdout)
                 })
             } catch {
@@ -189,21 +174,15 @@ class main {
         })
         if (!output) return []
         const lines = output.trim().split('\n').slice(1)
-        return lines
-            .map(l => {
-                const id = l.trim().split('\t')[0]
-                return id
-            })
-            .filter(Boolean)
+        return lines.map(l => l.trim().split('\t')[0]).filter(Boolean)
     }
 
     scrcpy(device) {
-        exec(`start "" "${this.scrcpyVbs}" --serial ${device} --always-on-top --turn-screen-off --no-audio --max-size 1024`, { cwd: this.defaultPath }, (error, stdout, stderr) => { })
+        const cmd = isWindows
+            ? `start "" ${this.scrcpyCmd} --serial ${device} --always-on-top --turn-screen-off --no-audio --max-size 1024`
+            : `${this.scrcpyCmd} --serial ${device} --always-on-top --turn-screen-off --no-audio --max-size 1024 &`
+        exec(cmd, { cwd: this.defaultPath }, () => { })
     }
-
-
 }
 
-
-
-new donwload()
+new download()
