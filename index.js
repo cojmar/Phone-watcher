@@ -111,8 +111,8 @@ class download {
 
 class main {
     constructor(isWindowsEnv) {
-        this.defaultPath = path.join(tmpDir, "scrcpy")
-        this.scrcpyVbs = path.join(this.defaultPath, "scrcpy-noconsole.vbs")
+        this.defaultPath = isWindowsEnv ? path.join(tmpDir, "scrcpy") :""
+        this.scrcpyVbs = isWindowsEnv ? path.join(this.defaultPath, "scrcpy-noconsole.vbs"):"scrcpy"
         this.adbPath = isWindowsEnv ? path.join(this.defaultPath, "adb.exe") : "adb"
         this.scrcpyCmd = isWindowsEnv ? `"${this.scrcpyVbs}"` : "scrcpy"
         this.connected = []
